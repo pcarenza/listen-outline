@@ -28,7 +28,7 @@ import java.net.URL
 class MainActivity : Activity() {
 
     companion object {
-        const val VERSION = "1.1.0"
+        const val VERSION = "1.1.1"
         const val MODEL = "claude-haiku-5-5"
         const val REQ_MIC = 1
         const val PREFS = "listen_outline"
@@ -266,7 +266,7 @@ class MainActivity : Activity() {
         // Wait briefly so the recognizer can deliver its last result first.
         ui.postDelayed({
             localView.text = buildLocalOutline()
-            generateOutline()
+            status.text = "Stopped. Tap Generate AI outline when you want one."
         }, 900)
     }
 
