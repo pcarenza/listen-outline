@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Listen &amp; Outline</title>
+<style>
+:root{--bg:#0f1115;--panel:#181b22;--line:#2a2f3a;--text:#e8eaf0;--muted:#8b93a7;--accent:#ff5d5d;--ok:#4cc38a;--blue:#6aa8ff}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}
+header{display:flex;align-items:center;gap:16px;padding:14px 24px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+h1{font-size:18px;margin:0;font-weight:600}
+#timer{font-variant-numeric:tabular-nums;font-size:22px;font-weight:600;min-width:90px}
+#meter{flex:1;min-width:120px;max-width:260px;height:10px;background:var(--line);border-radius:6px;overflow:hidden}
+#level{height:100%;width:0;background:var(--ok);transition:width .05s}
+#status{color:var(--muted);font-size:13px;flex-basis:100%}
+button{font:inherit;border:0;border-radius:8px;padding:8px 14px;cursor:pointer;background:#262b36;color:var(--text)}
+button:hover:not(:disabled){filter:brightness(1.15)}
+button:disabled{opacity:.4;cursor:default}
+#recBtn{background:var(--accent);color:#fff;font-weight:600;min-width:110px}
+#recBtn.live{background:#fff;color:#111}
+main{display:grid;grid-template-columns:1fr 1.25fr;gap:16px;padding:16px 24px;align-items:start}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+.col{display:flex;flex-direction:column;gap:16px;min-width:0}
+section{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+section h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+#transcript{overflow:auto;max-height:42vh;min-height:120px}
+#notes{overflow:auto;max-height:160px}
+.line{margin:0 0 8px}
+.ts{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;margin-right:8px}
+.interim{color:var(--muted);font-style:italic}
+.muted{color:var(--muted);font-size:13px;margin:0}
+textarea{width:100%;min-height:90px;background:#11141a;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit;resize:vertical}
+audio{width:100%}
+#outline{overflow:auto;max-height:78vh}
+#outline h3{font-size:17px;margin:0 0 2px}
+#outline h4{font-size:14px;margin:18px 0 6px;color:var(--blue)}
+#outline ul{margin:4px 0 8px;padding-left:20px}
+#outline li{margin:3px 0}
+.sec{border-left:2px solid var(--blue);padding-left:12px;margin:14px 0}
+.sec h4{margin:0}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{background:#222836;border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-size:13px}
+input[type=password]{flex:1;min-width:180px;background:#11141a;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit}
+.ai{white-space:pre-wrap;font-size:14px;line-height:1.55}
+</style>
+</head>
+<body>
+<header>
+  <h1>Listen &amp; Outline</h1>
+  <button id="recBtn">● Start</button>
+  <div id="timer">0:00</div>
+  <div id="meter"><div id="level"></div></div>
+  <div id="status">Ready. Click Start (or press Space) and allow microphone access.</div>
+</header>
+
+<main>
+  <div class="col">
+    <section>
+      <h2>Live transcript</h2>
+      <div id="transcript"></div>
+      <div class="row">
+        <button id="dlTxt" disabled>Download transcript</button>
+        <button id="dlAudio" disabled>Download audio</button>
+      </div>
+      <audio id="player" controls hidden></audio>
+    </section>
+
+    <section>
+      <h2>Quick notes</h2>
+      <div id="notes"></div>
+      <textarea id="noteBox" placeholder="Jot a note while recording… (Ctrl/⌘ + Enter to add)"></textarea>
+      <div class="row"><button id="addNote">Add note</button></div>
+    </section>
+  </div>
+
+  <div class="col">
+    <section>
+      <h2>Outline</h2>
+      <div class="row">
+        <button id="buildBtn">Build outline now</button>
+        <button id="copyMd" disabled>Copy Markdown</button>
+        <button id="dlMd" disabled>Download .md</button>
+      </div>
+      <div class="row">
+        <input id="apiKey" type="password" placeholder="Anthropic API key (saved only on this device)" autocomplete="off">
+        <button id="saveKey">Save key</button>
+      </div>
+      <div class="row"><button id="aiBtn">Generate AI outline</button></div>
+      <p class="muted">The AI outline sends your transcript and notes to the Claude API (billed to your API account). Leave the key blank to use only the free local outline.</p>
+      <div id="outline"></div>
+    </section>
+  </div>
+</main>
+
+<script>
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const STOP = new Set(("a an and are as at be but by for from has have had he her his i if in is it its me my of on or our she so that the their them then there these they this to was we were what when which who will with would you your not no do does did just about also can could into than out up over more very been being am all any some such only other how get got like yes okay ok know think going want really one two i'm it's that's let's don't i'll i've we're they're uh um yeah gonna").split(/\s+/));
+
+const S = {
+  running: false, starting: false, t0: 0, elapsed: 0, timer: null, raf: null,
+  stream: null, ctx: null, rec: null, chunks: [], audioBlob: null, audioUrl: null,
+  recog: null, recogDone: null, recogEnd: null, fatal: false,
+  finals: [], interim: "", notes: [], outline: null, aiMarkdown: null
+};
+const KEY_NAME = "listenOutline.apiKey";
+const mdOut = () => S.aiMarkdown || (S.outline ? toMarkdown(S.outline) : "");
+
+const el = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const now = () => S.running ? Date.now() - S.t0 : S.elapsed;
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+const setStatus = m => { el("status").textContent = m; };
+const setBtn = on => { const b = el("recBtn"); b.textContent = on ? "■ Stop" : "● Start"; b.classList.toggle("live", on); };
+const h = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+const list = items => { const ul = h("ul"); items.forEach(t => ul.append(h("li", t))); return ul; };
+const fmt = ms => {
+  const s = Math.floor(ms / 1000), hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60;
+  return (hh ? hh + ":" : "") + String(mm).padStart(hh ? 2 : 1, "0") + ":" + String(ss).padStart(2, "0");
+};
+const words = s => (s.toLowerCase().match(/[\p{L}\p{N}']+/gu) || [])
+  .map(w => w.replace(/^'+|'+$/g, ""))
+  .filter(w => w.length > 2 && !STOP.has(w));
+
+function reset() {
+  if (S.audioUrl) { URL.revokeObjectURL(S.audioUrl); S.audioUrl = null; }
+  S.finals = []; S.interim = ""; S.notes = []; S.chunks = []; S.elapsed = 0;
+  S.outline = null; S.aiMarkdown = null; S.audioBlob = null; S.recog = null; S.recogDone = null; S.fatal = false;
+  el("timer").textContent = "0:00";
+  el("player").hidden = true; el("player").removeAttribute("src");
+  el("dlAudio").disabled = true; el("dlTxt").disabled = true;
+  setExport(false);
+  showOutlinePlaceholder();
+  renderTranscript(); renderNotes();
+}
+
+function showOutlinePlaceholder() {
+  const box = el("outline"); box.textContent = "";
+  box.append(h("p", "The outline is generated when you stop recording, or click “Build outline now” at any time.", "muted"));
+}
+
+function setExport(on) { el("copyMd").disabled = !on; el("dlMd").disabled = !on; }
+
+/* ---------- start / stop ---------- */
+async function start() {
+  if (S.running || S.starting) return;
+  S.starting = true;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    S.starting = false;
+    let hint = "";
+    if (!window.isSecureContext) {
+      hint = " This page isn't on an https or localhost address, so the browser blocks the mic without asking. Host the file on https (for example Netlify Drop) and open that link.";
+    } else if (e.name === "NotAllowedError") {
+      hint = " The browser is blocking mic access. Check the site's microphone setting in Chrome and Chrome's microphone permission in Android.";
+    } else if (e.name === "NotFoundError") {
+      hint = " No microphone was found.";
+    }
+    setStatus(`Microphone error (${e.name || "unknown"}).${hint}`);
+    return;
+  }
+  S.starting = false;
+  reset();
+  S.stream = stream;
+  S.running = true;
+  S.t0 = Date.now();
+
+  // Audio recording
+  const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find(t => MediaRecorder.isTypeSupported(t)) || "";
+  S.rec = new MediaRecorder(stream, mime ? { mimeType: mime } : {});
+  S.rec.ondataavailable = e => { if (e.data && e.data.size) S.chunks.push(e.data); };
+  S.rec.start(1000);
+
+  // Level meter
+  S.ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const an = S.ctx.createAnalyser();
+  an.fftSize = 512;
+  S.ctx.createMediaStreamSource(stream).connect(an);
+  const buf = new Uint8Array(an.fftSize);
+  const meter = () => {
+    an.getByteTimeDomainData(buf);
+    let sum = 0;
+    for (const v of buf) { const x = (v - 128) / 128; sum += x * x; }
+    el("level").style.width = Math.min(100, Math.sqrt(sum / buf.length) * 250) + "%";
+    S.raf = requestAnimationFrame(meter);
+  };
+  meter();
+
+  // Live transcription
+  if (SR) {
+    const r = new SR();
+    r.continuous = true;
+    r.interimResults = true;
+    r.lang = navigator.language || "en-US";
+    S.recogDone = new Promise(res => { S.recogEnd = res; });
+    r.onresult = e => {
+      let interim = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const res = e.results[i];
+        if (res.isFinal) {
+          const t = res[0].transcript.trim();
+          if (t) S.finals.push({ t: now(), text: t });
+        } else {
+          interim += res[0].transcript;
+        }
+      }
+      S.interim = interim;
+      renderTranscript();
+    };
+    r.onerror = e => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        S.fatal = true;
+        setStatus("Speech recognition blocked (" + e.error + "). Recording continues without a live transcript.");
+      }
+    };
+    r.onend = () => {
+      if (S.running && !S.fatal) { try { r.start(); } catch (_) {} }
+      else if (S.recogEnd) S.recogEnd();
+    };
+    S.recog = r;
+    try { r.start(); } catch (_) {}
+  } else {
+    setStatus("Live transcription needs Chrome, Edge or Safari. Recording continues.");
+  }
+
+  S.timer = setInterval(() => { el("timer").textContent = fmt(now()); }, 250);
+  setBtn(true);
+  if (SR) setStatus("Listening…");
+}
+
+function stop() {
+  if (!S.running) return;
+  S.running = false;
+  S.elapsed = Date.now() - S.t0;
+  clearInterval(S.timer);
+  cancelAnimationFrame(S.raf);
+  el("level").style.width = "0";
+
+  const recDone = new Promise(res => { S.rec.onstop = res; });
+  if (S.rec.state !== "inactive") S.rec.stop();
+  if (S.recog) { try { S.recog.stop(); } catch (_) {} }
+  S.stream.getTracks().forEach(t => t.stop());
+  S.ctx.close().catch(() => {});
+
+  // Wait briefly for the last recognition results to arrive
+  const recogWait = S.recogDone ? Promise.race([S.recogDone, sleep(1500)]) : Promise.resolve();
+  setBtn(false);
+  el("timer").textContent = fmt(S.elapsed);
+  setStatus("Finishing up…");
+  Promise.all([recDone, recogWait]).then(finish);
+}
+
+function finish() {
+  S.interim = "";
+  S.audioBlob = new Blob(S.chunks, { type: (S.rec && S.rec.mimeType) || "audio/webm" });
+  if (S.audioUrl) URL.revokeObjectURL(S.audioUrl);
+  S.audioUrl = URL.createObjectURL(S.audioBlob);
+  el("player").src = S.audioUrl;
+  el("player").hidden = false;
+  el("dlAudio").disabled = false;
+  el("dlTxt").disabled = false;
+  renderTranscript();
+  renderNotes();
+  buildOutline();
+  setStatus("Stopped. Your outline is ready.");
+}
+
+/* ---------- transcript & notes ---------- */
+function renderTranscript() {
+  const box = el("transcript");
+  box.textContent = "";
+  S.finals.forEach(f => {
+    const p = h("p", null, "line");
+    p.append(h("span", fmt(f.t), "ts"), document.createTextNode(f.text));
+    box.append(p);
+  });
+  if (S.interim) box.append(h("p", S.interim, "line interim"));
+  if (!S.finals.length && !S.interim) {
+    box.append(h("p", SR ? "Transcript will appear here as you speak." :
+      "Live transcription isn't supported in this browser. The audio will still be recorded.", "muted"));
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+function transcriptText() {
+  return S.finals.map(f => `[${fmt(f.t)}] ${f.text}`).join("\n");
+}
+
+function addNote() {
+  const box = el("noteBox");
+  const t = box.value.trim();
+  if (!t) return;
+  S.notes.push({ t: now(), text: t });
+  box.value = "";
+  renderNotes();
+}
+
+function renderNotes() {
+  const box = el("notes");
+  box.textContent = "";
+  if (!S.notes.length) { box.append(h("p", "Notes you add appear here with timestamps.", "muted")); return; }
+  S.notes.forEach(n => {
+    const p = h("p", null, "line");
+    p.append(h("span", fmt(n.t), "ts"), document.createTextNode(n.text));
+    box.append(p);
+  });
+}
+
+/* ---------- outline generation (fully local, no API) ---------- */
+function splitSentences() {
+  const out = [];
+  S.finals.forEach((f, u) => {
+    f.text.split(/(?<=[.!?])\s+/).forEach(p => {
+      const t = p.trim();
+      if (t.split(/\s+/).length >= 3) out.push({ t: f.t, text: t, u });
+    });
+  });
+  return out;
+}
+
+function buildOutline() {
+  const sents = splitSentences();
+  if (!sents.length && !S.notes.length) {
+    const box = el("outline");
+    box.textContent = "";
+    box.append(h("p", "Nothing to outline yet. Record something or add a note first.", "muted"));
+    setExport(false);
+    return;
+  }
+
+  // Term statistics
+  const N = sents.length || 1;
+  const df = new Map(), tf = new Map();
+  const terms = sents.map(s => {
+    const all = words(s.text);
+    all.forEach(w => tf.set(w, (tf.get(w) || 0) + 1));
+    const uniq = [...new Set(all)];
+    uniq.forEach(w => df.set(w, (df.get(w) || 0) + 1));
+    return uniq;
+  });
+  const weight = w => (tf.get(w) || 0) * Math.log(1 + N / (df.get(w) || 1));
+  const scores = sents.map((_, i) => terms[i].reduce((a, w) => a + weight(w), 0) / Math.sqrt(terms[i].length + 1));
+
+  // Split into sections at pauses, topic shifts, or length limits
+  const groups = [];
+  let cur = [], vocab = new Set();
+  sents.forEach((s, i) => {
+    const prev = i ? sents[i - 1] : null;
+    const gap = prev && s.u !== prev.u && s.t - prev.t > 8000;
+    const shift = cur.length >= 4 && terms[i].length > 0 && !terms[i].some(w => vocab.has(w));
+    if (cur.length && (cur.length >= 8 || (cur.length >= 3 && (gap || shift)))) {
+      groups.push(cur); cur = []; vocab = new Set();
+    }
+    cur.push(i);
+    terms[i].forEach(w => vocab.add(w));
+  });
+  if (cur.length) groups.push(cur);
+
+  const sections = groups.map((ids, k) => {
+    const local = new Map();
+    ids.forEach(i => terms[i].forEach(w => local.set(w, (local.get(w) || 0) + 1)));
+    const topTerms = [...local.keys()]
+      .sort((a, b) => local.get(b) * weight(b) - local.get(a) * weight(a))
+      .slice(0, 3);
+    const count = Math.min(5, Math.max(2, Math.ceil(ids.length / 3)));
+    const picks = [...ids].sort((a, b) => scores[b] - scores[a]).slice(0, count).sort((a, b) => a - b);
+    return {
+      heading: topTerms.length ? topTerms.map(cap).join(" · ") : `Part ${k + 1}`,
+      start: sents[ids[0]].t,
+      end: sents[ids[ids.length - 1]].t,
+      points: picks.map(i => sents[i].text),
+      notes: []
+    };
+  });
+
+  // Attach notes to the section they fall in
+  const extra = [];
+  S.notes.forEach(n => {
+    let k = 0;
+    sections.forEach((sec, j) => { if (sec.start <= n.t) k = j; });
+    if (sections.length) sections[k].notes.push(n); else extra.push(n);
+  });
+
+  const summary = [...scores.keys()]
+    .sort((a, b) => scores[b] - scores[a])
+    .slice(0, Math.min(5, sents.length))
+    .sort((a, b) => a - b)
+    .map(i => sents[i].text);
+
+  const terms12 = [...tf.keys()].sort((a, b) => weight(b) - weight(a)).slice(0, 12);
+
+  const ACT = /\b(need to|needs to|must|should|have to|has to|action item|follow up|todo|to do|remember to|make sure|plan to|will need)\b/i;
+  const actions = [...new Set(sents.filter(s => ACT.test(s.text)).map(s => s.text))].slice(0, 8);
+
+  S.aiMarkdown = null;
+  S.outline = {
+    title: "Session outline",
+    date: new Date().toLocaleString(),
+    duration: now(),
+    summary, terms: terms12, sections, actions, extra
+  };
+  renderOutline(S.outline);
+  setExport(true);
+}
+
+function renderOutline(O) {
+  const box = el("outline");
+  box.textContent = "";
+  box.append(h("h3", `${O.title} · ${O.date}`));
+  box.append(h("p", `Duration ${fmt(O.duration)}`, "muted"));
+
+  if (O.summary.length) { box.append(h("h4", "Summary")); box.append(list(O.summary)); }
+  if (O.terms.length) {
+    box.append(h("h4", "Key terms"));
+    const wrap = h("div", null, "chips");
+    O.terms.forEach(t => wrap.append(h("span", cap(t), "chip")));
+    box.append(wrap);
+  }
+
+  O.sections.forEach((sec, i) => {
+    const div = h("div", null, "sec");
+    div.append(h("h4", `${i + 1}. ${sec.heading}`));
+    div.append(h("p", `${fmt(sec.start)} – ${fmt(sec.end)}`, "muted"));
+    div.append(list(sec.points));
+    if (sec.notes.length) div.append(list(sec.notes.map(n => `★ [${fmt(n.t)}] ${n.text}`)));
+    box.append(div);
+  });
+
+  if (O.extra.length) { box.append(h("h4", "Notes")); box.append(list(O.extra.map(n => `[${fmt(n.t)}] ${n.text}`))); }
+  if (O.actions.length) { box.append(h("h4", "Action items")); box.append(list(O.actions.map(a => "☐ " + a))); }
+}
+
+function toMarkdown(O) {
+  const L = [`# ${O.title} (${O.date})`, `*Duration ${fmt(O.duration)}*`, ""];
+  if (O.summary.length) L.push("## Summary", ...O.summary.map(s => `- ${s}`), "");
+  if (O.terms.length) L.push("## Key terms", O.terms.map(cap).join(", "), "");
+  O.sections.forEach((sec, i) => {
+    L.push(`## ${i + 1}. ${sec.heading} (${fmt(sec.start)}–${fmt(sec.end)})`);
+    sec.points.forEach(p => L.push(`- ${p}`));
+    sec.notes.forEach(n => L.push(`  - ★ [${fmt(n.t)}] ${n.text}`));
+    L.push("");
+  });
+  if (O.extra.length) L.push("## Notes", ...O.extra.map(n => `- [${fmt(n.t)}] ${n.text}`), "");
+  if (O.actions.length) L.push("## Action items", ...O.actions.map(a => `- [ ] ${a}`), "");
+  return L.join("\n");
+}
+
+/* ---------- downloads ---------- */
+function download(name, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+const stamp = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+
+/* ---------- wiring ---------- */
+el("recBtn").onclick = () => (S.running ? stop() : start());
+el("addNote").onclick = addNote;
+el("buildBtn").onclick = buildOutline;
+
+/* ---------- AI outline (Claude API, called directly from the browser) ---------- */
+const AI_PROMPT = (notes, transcript) => `You are turning a raw speech transcript into a detailed, well-organized outline.
+
+Format the output in Markdown:
+- A title line.
+- A short overview paragraph (2-4 sentences).
+- Numbered main sections with headings, each with nested bullets for the key points, details, examples, decisions and open questions.
+- Keep [mm:ss] timestamps where they help locate something.
+- Mark the speaker's own notes with ★.
+- End with an "Action items" checklist if any tasks or follow-ups came up.
+
+Rules: only use information from the transcript and notes. The transcript comes from speech recognition, so it may contain errors; interpret them sensibly without inventing content.
+
+SPEAKER NOTES:
+${notes || "(none)"}
+
+TRANSCRIPT:
+${transcript || "(empty)"}`;
+
+async function aiOutline() {
+  const key = el("apiKey").value.trim();
+  if (!key) { setStatus("Paste your Anthropic API key first, then press Save key."); return; }
+  const transcript = transcriptText();
+  const notes = S.notes.map(n => `[${fmt(n.t)}] ${n.text}`).join("\n");
+  if (!transcript && !notes) { setStatus("Nothing to outline yet. Record something or add a note first."); return; }
+
+  el("aiBtn").disabled = true;
+  setStatus("Generating AI outline…");
+  try {
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": key,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true"
+      },
+      body: JSON.stringify({
+        model: "claude-haiku-5-5",
+        max_tokens: 4000,
+        messages: [{ role: "user", content: AI_PROMPT(notes, transcript) }]
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error((data.error && data.error.message) || ("HTTP " + res.status));
+    const md = (data.content || []).filter(b => b.type === "text").map(b => b.text).join("").trim();
+    if (!md) throw new Error("the response was empty");
+    S.aiMarkdown = md;
+    const box = el("outline");
+    box.textContent = "";
+    box.append(h("div", md, "ai"));
+    setExport(true);
+    setStatus("AI outline ready.");
+  } catch (e) {
+    setStatus("AI outline failed: " + e.message);
+  } finally {
+    el("aiBtn").disabled = false;
+  }
+}
+
+el("aiBtn").onclick = aiOutline;
+el("saveKey").onclick = () => {
+  try {
+    const k = el("apiKey").value.trim();
+    if (k) localStorage.setItem(KEY_NAME, k); else localStorage.removeItem(KEY_NAME);
+    setStatus(k ? "API key saved on this device." : "API key removed from this device.");
+  } catch (_) { setStatus("This browser won't store the key, so you'll need to paste it each time."); }
+};
+try { el("apiKey").value = localStorage.getItem(KEY_NAME) || ""; } catch (_) {}
+el("noteBox").addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); addNote(); }
+});
+el("copyMd").onclick = () => {
+  if (!mdOut()) return;
+  navigator.clipboard.writeText(mdOut())
+    .then(() => setStatus("Outline copied as Markdown."))
+    .catch(() => setStatus("Copy failed. Use Download .md instead."));
+};
+el("dlMd").onclick = () => {
+  if (!mdOut()) return;
+  download(`outline-${stamp()}.md`, new Blob([mdOut()], { type: "text/markdown" }));
+};
+el("dlTxt").onclick = () => download(`transcript-${stamp()}.txt`, new Blob([transcriptText()], { type: "text/plain" }));
+el("dlAudio").onclick = () => {
+  const ext = S.audioBlob.type.includes("mp4") ? "m4a" : "webm";
+  download(`recording-${stamp()}.${ext}`, S.audioBlob);
+};
+document.addEventListener("keydown", e => {
+  if (e.code === "Space" && e.target === document.body) {
+    e.preventDefault();
+    S.running ? stop() : start();
+  }
+});
+window.addEventListener("beforeunload", e => {
+  if (S.running) { e.preventDefault(); e.returnValue = ""; }
+});
+
+renderTranscript();
+renderNotes();
+showOutlinePlaceholder();
+if (!SR) setStatus("Live transcription needs Chrome, Edge or Safari. Recording still works here.");
+</script>
+</body>
+</html>
