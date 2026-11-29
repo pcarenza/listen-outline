@@ -95,7 +95,10 @@ input[type=password]{flex:1;min-width:180px;background:#11141a;color:var(--text)
 </main>
 
 <script>
-const APP_VERSION = "1.3.0"; // bump on every change: MAJOR.MINOR.PATCH
+const APP_VERSION = "1.4.0"; // bump on every change: MAJOR.MINOR.PATCH
+// Test switch: the level meter holds a second audio capture open while speech recognition runs,
+// which can starve recognition on some Android phones. Set to true to show the meter.
+const USE_METER = false;
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const STOP = new Set(("a an and are as at be but by for from has have had he her his i if in is it its me my of on or our she so that the their them then there these they this to was we were what when which who will with would you your not no do does did just about also can could into than out up over more very been being am all any some such only other how get got like yes okay ok know think going want really one two i'm it's that's let's don't i'll i've we're they're uh um yeah gonna").split(/\s+/));
 
@@ -175,20 +178,22 @@ async function start() {
   S.rec.ondataavailable = e => { if (e.data && e.data.size) S.chunks.push(e.data); };
   S.rec.start(1000);
 
-  // Level meter
-  S.ctx = new (window.AudioContext || window.webkitAudioContext)();
-  const an = S.ctx.createAnalyser();
-  an.fftSize = 512;
-  S.ctx.createMediaStreamSource(stream).connect(an);
-  const buf = new Uint8Array(an.fftSize);
-  const meter = () => {
-    an.getByteTimeDomainData(buf);
-    let sum = 0;
-    for (const v of buf) { const x = (v - 128) / 128; sum += x * x; }
-    el("level").style.width = Math.min(100, Math.sqrt(sum / buf.length) * 250) + "%";
-    S.raf = requestAnimationFrame(meter);
-  };
-  meter();
+  // Level meter (optional, see USE_METER)
+  if (USE_METER) {
+    S.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const an = S.ctx.createAnalyser();
+    an.fftSize = 512;
+    S.ctx.createMediaStreamSource(stream).connect(an);
+    const buf = new Uint8Array(an.fftSize);
+    const meter = () => {
+      an.getByteTimeDomainData(buf);
+      let sum = 0;
+      for (const v of buf) { const x = (v - 128) / 128; sum += x * x; }
+      el("level").style.width = Math.min(100, Math.sqrt(sum / buf.length) * 250) + "%";
+      S.raf = requestAnimationFrame(meter);
+    };
+    meter();
+  }
 
   // Live transcription
   if (SR) {
@@ -213,7 +218,10 @@ async function start() {
       S.interim = interim;
       renderTranscript();
     };
-    r.onstart = () => { if (S.running) setStatus("Listening… speak now."); };
+    r.onstart = () => { if (S.running) setStatus("Recognizer started. Speak now."); };
+    r.onaudiostart = () => { if (S.running) setStatus("Recognizer is receiving audio…"); };
+    r.onspeechstart = () => { if (S.running) setStatus("Speech detected…"); };
+    r.onnomatch = () => { if (S.running) setStatus("Heard speech but couldn't make out words. Try again."); };
     r.onerror = e => {
       if (e.error === "not-allowed" || e.error === "service-not-allowed") {
         S.fatal = true;
@@ -249,7 +257,7 @@ function stop() {
   if (S.rec.state !== "inactive") S.rec.stop();
   if (S.recog) { try { S.recog.stop(); } catch (_) {} }
   S.stream.getTracks().forEach(t => t.stop());
-  S.ctx.close().catch(() => {});
+  if (S.ctx) { S.ctx.close().catch(() => {}); S.ctx = null; }
 
   // Wait briefly for the last recognition results to arrive
   const recogWait = S.recogDone ? Promise.race([S.recogDone, sleep(1500)]) : Promise.resolve();
