@@ -28,7 +28,7 @@ import java.net.URL
 class MainActivity : Activity() {
 
     companion object {
-        const val VERSION = "1.0.0"
+        const val VERSION = "1.1.0"
         const val MODEL = "claude-haiku-5-5"
         const val REQ_MIC = 1
         const val PREFS = "listen_outline"
@@ -46,6 +46,7 @@ class MainActivity : Activity() {
     private lateinit var transcriptView: TextView
     private lateinit var notesView: TextView
     private lateinit var outlineView: TextView
+    private lateinit var localView: TextView
     private lateinit var startBtn: Button
     private lateinit var offlineSwitch: Switch
     private lateinit var noteBox: EditText
@@ -121,7 +122,15 @@ class MainActivity : Activity() {
             }
         })
 
-        root.addView(label("OUTLINE", 12f, Color.parseColor("#8b93a7")))
+        root.addView(label("OUTLINE (LOCAL, FREE)", 12f, Color.parseColor("#8b93a7")))
+        root.addView(Button(this).apply {
+            text = "Build local outline"
+            setOnClickListener { localView.text = buildLocalOutline() }
+        })
+        localView = label("The local outline appears here when you stop recording.")
+        root.addView(localView)
+
+        root.addView(label("AI OUTLINE", 12f, Color.parseColor("#8b93a7")))
         keyBox = EditText(this).apply {
             hint = "Anthropic API key"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -165,6 +174,7 @@ class MainActivity : Activity() {
         transcriptView.text = ""
         renderNotes()
         outlineView.text = ""
+        localView.text = ""
         running = true
         startedAt = System.currentTimeMillis()
         startBtn.text = "Stop"
@@ -252,8 +262,115 @@ class MainActivity : Activity() {
             recognizer = null
         }, 800)
         startBtn.text = "Start"
-        status.text = "Stopped. Generating outline…"
-        generateOutline()
+        status.text = "Stopped."
+        // Wait briefly so the recognizer can deliver its last result first.
+        ui.postDelayed({
+            localView.text = buildLocalOutline()
+            generateOutline()
+        }, 900)
+    }
+
+    // ---------- local outline (no AI, no network) ----------
+
+    private val stopWords = ("a an and are as at be but by for from has have had he her his if in is it its me my of on or " +
+        "our she so that the their them then there these they this to was we were what when which who will with would you " +
+        "your not no do does did just about also can could into than out up over more very been being am all any some " +
+        "such only other how get got like yes okay know think going want really one two uh um yeah gonna").split(" ").toSet()
+
+    private fun words(s: String): List<String> =
+        Regex("[\\p{L}\\p{N}']+").findAll(s.lowercase())
+            .map { it.value.trim('\'') }
+            .filter { it.length > 2 && it !in stopWords }
+            .toList()
+
+    private fun cap(s: String) = s.replaceFirstChar { it.uppercase() }
+
+    private fun buildLocalOutline(): String {
+        data class U(val t: Long, val text: String)
+        val units = ArrayList<U>()
+        for ((t, text) in finals) {
+            text.split(Regex("(?<=[.!?])\\s+")).map { it.trim() }
+                .filter { it.split(" ").size >= 3 }
+                .forEach { units.add(U(t, it)) }
+        }
+        if (units.isEmpty() && notes.isEmpty()) return "Nothing to outline yet."
+
+        val n = maxOf(units.size, 1)
+        val tf = HashMap<String, Int>()
+        val df = HashMap<String, Int>()
+        val terms = units.map { u ->
+            val all = words(u.text)
+            all.forEach { tf[it] = (tf[it] ?: 0) + 1 }
+            val uniq = all.toSet()
+            uniq.forEach { df[it] = (df[it] ?: 0) + 1 }
+            uniq
+        }
+        fun weight(w: String) = (tf[w] ?: 0) * Math.log(1.0 + n.toDouble() / (df[w] ?: 1))
+        val scores = units.indices.map { i ->
+            terms[i].sumOf { weight(it) } / Math.sqrt(terms[i].size + 1.0)
+        }
+
+        // Split into sections at pauses, topic shifts or length limits.
+        val groups = ArrayList<List<Int>>()
+        var cur = ArrayList<Int>()
+        var vocab = HashSet<String>()
+        for (i in units.indices) {
+            val gap = i > 0 && units[i].t - units[i - 1].t > 8000
+            val shift = cur.size >= 4 && terms[i].isNotEmpty() && terms[i].none { it in vocab }
+            if (cur.isNotEmpty() && (cur.size >= 8 || (cur.size >= 3 && (gap || shift)))) {
+                groups.add(cur); cur = ArrayList(); vocab = HashSet()
+            }
+            cur.add(i)
+            vocab.addAll(terms[i])
+        }
+        if (cur.isNotEmpty()) groups.add(cur)
+
+        val sb = StringBuilder()
+        sb.append("Session outline (").append(fmt(elapsed())).append(")\n")
+
+        if (units.isNotEmpty()) {
+            sb.append("\nSUMMARY\n")
+            units.indices.sortedByDescending { scores[it] }.take(minOf(5, units.size)).sorted()
+                .forEach { sb.append("- ").append(units[it].text).append("\n") }
+
+            val topTerms = tf.keys.sortedByDescending { weight(it) }.take(12)
+            if (topTerms.isNotEmpty()) sb.append("\nKEY TERMS\n").append(topTerms.joinToString(", ") { cap(it) }).append("\n")
+        }
+
+        val usedNotes = HashSet<Int>()
+        groups.forEachIndexed { k, ids ->
+            val local = HashMap<String, Int>()
+            ids.forEach { i -> terms[i].forEach { local[it] = (local[it] ?: 0) + 1 } }
+            val head = local.keys.sortedByDescending { (local[it] ?: 0) * weight(it) }.take(3)
+                .joinToString(" / ") { cap(it) }.ifEmpty { "Part ${k + 1}" }
+            val start = units[ids.first()].t
+            val end = units[ids.last()].t
+            sb.append("\n${k + 1}. ").append(head).append("  (${fmt(start)}-${fmt(end)})\n")
+            val count = minOf(5, maxOf(2, (ids.size + 2) / 3))
+            ids.sortedByDescending { scores[it] }.take(count).sorted()
+                .forEach { sb.append("   - ").append(units[it].text).append("\n") }
+            val nextStart = if (k + 1 < groups.size) units[groups[k + 1].first()].t else Long.MAX_VALUE
+            notes.forEachIndexed { ni, nt ->
+                if (ni !in usedNotes && nt.first >= start && nt.first < nextStart) {
+                    usedNotes.add(ni)
+                    sb.append("   * [${fmt(nt.first)}] ").append(nt.second).append("\n")
+                }
+            }
+        }
+
+        val leftover = notes.filterIndexed { i, _ -> i !in usedNotes }
+        if (leftover.isNotEmpty()) {
+            sb.append("\nNOTES\n")
+            leftover.forEach { sb.append("- [${fmt(it.first)}] ").append(it.second).append("\n") }
+        }
+
+        val action = Regex("\\b(need to|needs to|must|should|have to|has to|action item|follow up|todo|to do|remember to|make sure|plan to|will need)\\b", RegexOption.IGNORE_CASE)
+        val actions = units.map { it.text }.filter { action.containsMatchIn(it) }.distinct().take(8)
+        if (actions.isNotEmpty()) {
+            sb.append("\nACTION ITEMS\n")
+            actions.forEach { sb.append("[ ] ").append(it).append("\n") }
+        }
+        return sb.toString()
     }
 
     override fun onDestroy() {
