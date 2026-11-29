@@ -192,7 +192,9 @@ async function start() {
   // Live transcription
   if (SR) {
     const r = new SR();
-    r.continuous = true;
+    // Android Chrome handles single utterances more reliably than continuous mode,
+    // so we restart recognition each time it ends.
+    r.continuous = false;
     r.interimResults = true;
     r.lang = navigator.language || "en-US";
     S.recogDone = new Promise(res => { S.recogEnd = res; });
@@ -210,14 +212,17 @@ async function start() {
       S.interim = interim;
       renderTranscript();
     };
+    r.onstart = () => { if (S.running) setStatus("Listening… speak now."); };
     r.onerror = e => {
       if (e.error === "not-allowed" || e.error === "service-not-allowed") {
         S.fatal = true;
         setStatus("Speech recognition blocked (" + e.error + "). Recording continues without a live transcript.");
+      } else if (e.error !== "no-speech" && e.error !== "aborted") {
+        setStatus("Speech recognition error: " + e.error + ". Recording continues; the transcript may be incomplete.");
       }
     };
     r.onend = () => {
-      if (S.running && !S.fatal) { try { r.start(); } catch (_) {} }
+      if (S.running && !S.fatal) setTimeout(() => { if (S.running) { try { r.start(); } catch (_) {} } }, 300);
       else if (S.recogEnd) S.recogEnd();
     };
     S.recog = r;
