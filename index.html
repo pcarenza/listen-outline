@@ -51,6 +51,7 @@ input[type=password]{flex:1;min-width:180px;background:#11141a;color:var(--text)
   <h1>Listen &amp; Outline <span id="ver" class="muted"></span></h1>
   <button id="recBtn">● Start</button>
   <div id="timer">0:00</div>
+  <select id="lang" title="Speech language" style="background:#11141a;color:#e8eaf0;border:1px solid #2a2f3a;border-radius:8px;padding:7px"></select>
   <div id="meter"><div id="level"></div></div>
   <div id="status">Ready. Click Start (or press Space) and allow microphone access.</div>
 </header>
@@ -95,7 +96,12 @@ input[type=password]{flex:1;min-width:180px;background:#11141a;color:var(--text)
 </main>
 
 <script>
-const APP_VERSION = "1.4.0"; // bump on every change: MAJOR.MINOR.PATCH
+const APP_VERSION = "1.5.0"; // bump on every change: MAJOR.MINOR.PATCH
+const LANGS = [
+  ["en-US", "English (US)"], ["en-GB", "English (UK)"],
+  ["es-ES", "Español (España)"], ["es-419", "Español (Latinoamérica)"],
+  ["fr-FR", "Français"], ["de-DE", "Deutsch"], ["pt-BR", "Português (Brasil)"]
+];
 // Test switch: the level meter holds a second audio capture open while speech recognition runs,
 // which can starve recognition on some Android phones. Set to true to show the meter.
 const USE_METER = false;
@@ -202,7 +208,7 @@ async function start() {
     // so we restart recognition each time it ends.
     r.continuous = false;
     r.interimResults = true;
-    r.lang = navigator.language || "en-US";
+    r.lang = el("lang").value || "en-US";
     S.recogDone = new Promise(res => { S.recogEnd = res; });
     r.onresult = e => {
       let interim = "";
@@ -221,7 +227,7 @@ async function start() {
     r.onstart = () => { if (S.running) setStatus("Recognizer started. Speak now."); };
     r.onaudiostart = () => { if (S.running) setStatus("Recognizer is receiving audio…"); };
     r.onspeechstart = () => { if (S.running) setStatus("Speech detected…"); };
-    r.onnomatch = () => { if (S.running) setStatus("Heard speech but couldn't make out words. Try again."); };
+    r.onnomatch = () => { if (S.running) setStatus("Heard speech but matched no words. Check that the language selector matches what you're speaking (" + r.lang + ")."); };
     r.onerror = e => {
       if (e.error === "not-allowed" || e.error === "service-not-allowed") {
         S.fatal = true;
@@ -574,6 +580,17 @@ window.addEventListener("beforeunload", e => {
 });
 
 el("ver").textContent = "v" + APP_VERSION;
+{
+  const sel = el("lang");
+  const browser = (navigator.language || "").toLowerCase();
+  LANGS.forEach(([code, label]) => {
+    const o = document.createElement("option");
+    o.value = code; o.textContent = label;
+    sel.append(o);
+  });
+  const match = LANGS.find(([c]) => c.toLowerCase() === browser) || LANGS.find(([c]) => c.toLowerCase().startsWith(browser.split("-")[0]));
+  sel.value = match ? match[0] : "en-US";
+}
 renderTranscript();
 renderNotes();
 showOutlinePlaceholder();
