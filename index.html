@@ -51,7 +51,8 @@ input[type=password]{flex:1;min-width:180px;background:#11141a;color:var(--text)
   <h1>Listen &amp; Outline <span id="ver" class="muted"></span></h1>
   <button id="recBtn">● Start</button>
   <div id="timer">0:00</div>
-  <select id="lang" title="Speech language" style="background:#11141a;color:#e8eaf0;border:1px solid #2a2f3a;border-radius:8px;padding:7px"></select>
+  <label class="muted" style="font-size:13px;display:flex;align-items:center;gap:6px"><input type="checkbox" id="saveAudio" checked> Record audio</label>
+  <select id="lang" title="Speech language"style="background:#11141a;color:#e8eaf0;border:1px solid #2a2f3a;border-radius:8px;padding:7px"></select>
   <div id="meter"><div id="level"></div></div>
   <div id="status">Ready. Click Start (or press Space) and allow microphone access.</div>
 </header>
@@ -96,7 +97,7 @@ input[type=password]{flex:1;min-width:180px;background:#11141a;color:var(--text)
 </main>
 
 <script>
-const APP_VERSION = "1.5.0"; // bump on every change: MAJOR.MINOR.PATCH
+const APP_VERSION = "1.6.0"; // bump on every change: MAJOR.MINOR.PATCH
 const LANGS = [
   ["en-US", "English (US)"], ["en-GB", "English (UK)"],
   ["es-ES", "Español (España)"], ["es-419", "Español (Latinoamérica)"],
@@ -136,7 +137,7 @@ const words = s => (s.toLowerCase().match(/[\p{L}\p{N}']+/gu) || [])
 function reset() {
   if (S.audioUrl) { URL.revokeObjectURL(S.audioUrl); S.audioUrl = null; }
   S.finals = []; S.interim = ""; S.notes = []; S.chunks = []; S.elapsed = 0;
-  S.outline = null; S.aiMarkdown = null; S.audioBlob = null; S.recog = null; S.recogDone = null; S.fatal = false;
+  S.outline = null; S.aiMarkdown = null; S.audioBlob = null; S.rec = null; S.recog = null; S.recogDone = null; S.fatal = false;
   el("timer").textContent = "0:00";
   el("player").hidden = true; el("player").removeAttribute("src");
   el("dlAudio").disabled = true; el("dlTxt").disabled = true;
@@ -178,11 +179,14 @@ async function start() {
   S.running = true;
   S.t0 = Date.now();
 
-  // Audio recording
-  const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find(t => MediaRecorder.isTypeSupported(t)) || "";
-  S.rec = new MediaRecorder(stream, mime ? { mimeType: mime } : {});
-  S.rec.ondataavailable = e => { if (e.data && e.data.size) S.chunks.push(e.data); };
-  S.rec.start(1000);
+  // Audio recording (can be turned off to test whether recording blocks recognition)
+  S.rec = null;
+  if (el("saveAudio").checked) {
+    const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find(t => MediaRecorder.isTypeSupported(t)) || "";
+    S.rec = new MediaRecorder(stream, mime ? { mimeType: mime } : {});
+    S.rec.ondataavailable = e => { if (e.data && e.data.size) S.chunks.push(e.data); };
+    S.rec.start(1000);
+  }
 
   // Level meter (optional, see USE_METER)
   if (USE_METER) {
@@ -259,8 +263,8 @@ function stop() {
   cancelAnimationFrame(S.raf);
   el("level").style.width = "0";
 
-  const recDone = new Promise(res => { S.rec.onstop = res; });
-  if (S.rec.state !== "inactive") S.rec.stop();
+  const recDone = S.rec ? new Promise(res => { S.rec.onstop = res; }) : Promise.resolve();
+  if (S.rec && S.rec.state !== "inactive") S.rec.stop();
   if (S.recog) { try { S.recog.stop(); } catch (_) {} }
   S.stream.getTracks().forEach(t => t.stop());
   if (S.ctx) { S.ctx.close().catch(() => {}); S.ctx = null; }
@@ -275,12 +279,14 @@ function stop() {
 
 function finish() {
   S.interim = "";
-  S.audioBlob = new Blob(S.chunks, { type: (S.rec && S.rec.mimeType) || "audio/webm" });
-  if (S.audioUrl) URL.revokeObjectURL(S.audioUrl);
-  S.audioUrl = URL.createObjectURL(S.audioBlob);
-  el("player").src = S.audioUrl;
-  el("player").hidden = false;
-  el("dlAudio").disabled = false;
+  if (S.rec && S.chunks.length) {
+    S.audioBlob = new Blob(S.chunks, { type: S.rec.mimeType || "audio/webm" });
+    if (S.audioUrl) URL.revokeObjectURL(S.audioUrl);
+    S.audioUrl = URL.createObjectURL(S.audioBlob);
+    el("player").src = S.audioUrl;
+    el("player").hidden = false;
+    el("dlAudio").disabled = false;
+  }
   el("dlTxt").disabled = false;
   renderTranscript();
   renderNotes();
