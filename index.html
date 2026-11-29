@@ -48,7 +48,7 @@ input[type=password]{flex:1;min-width:180px;background:#11141a;color:var(--text)
 </head>
 <body>
 <header>
-  <h1>Listen &amp; Outline</h1>
+  <h1>Listen &amp; Outline <span id="ver" class="muted"></span></h1>
   <button id="recBtn">● Start</button>
   <div id="timer">0:00</div>
   <div id="meter"><div id="level"></div></div>
@@ -95,6 +95,7 @@ input[type=password]{flex:1;min-width:180px;background:#11141a;color:var(--text)
 </main>
 
 <script>
+const APP_VERSION = "1.3.0"; // bump on every change: MAJOR.MINOR.PATCH
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const STOP = new Set(("a an and are as at be but by for from has have had he her his i if in is it its me my of on or our she so that the their them then there these they this to was we were what when which who will with would you your not no do does did just about also can could into than out up over more very been being am all any some such only other how get got like yes okay ok know think going want really one two i'm it's that's let's don't i'll i've we're they're uh um yeah gonna").split(/\s+/));
 
@@ -564,6 +565,7 @@ window.addEventListener("beforeunload", e => {
   if (S.running) { e.preventDefault(); e.returnValue = ""; }
 });
 
+el("ver").textContent = "v" + APP_VERSION;
 renderTranscript();
 renderNotes();
 showOutlinePlaceholder();
